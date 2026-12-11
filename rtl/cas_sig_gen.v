@@ -4,9 +4,17 @@ module cas_sig_gen(
   input start,
   input gap,
   input [7:0] din,
-  output reg done,
+  output done,
   output dout
 );
+
+// ORIC65: version sincrona. El original usaba "start" (un registro de cassette.v) como
+// set/reset asincrono, con carga asincrona de un valor variable (din), que en Xilinx no
+// existe como primitiva. Ahora "start" es una condicion sincrona con prioridad. Para que
+// cassette.v vea "done" a 0 en el mismo ciclo en que start esta alto (como con el reset
+// asincrono), la salida done se enmascara con start. Ver doc/m2m/exceptions.md (repo Oric65).
+reg done_r;
+assign done = done_r & ~start;
 
 
 //At 24Mhz, pulse sizes for each bit is as follows:
@@ -34,7 +42,7 @@ assign dout = en ? (data[0] ? (div >=0 && div < 4354  ? 1'b0 : 1'b1) : (div >=0 
 
 assign emit_bit = (nbit == 4'd9 && ~gap) ? parity[0] : data[0];
 
-always @(posedge clk or posedge start) begin
+always @(posedge clk) begin
 	if (start) div <= 14'd0;
 	else if (en) begin
 		if((emit_bit && div == 8707) || (~emit_bit && div == 15238)) div <= 14'd0;
@@ -42,10 +50,10 @@ always @(posedge clk or posedge start) begin
 	end
 end
 
-always @(posedge clk or posedge start or posedge reset) begin
+always @(posedge clk) begin
 	if(reset) begin
 		en <= 1'b0;
-		done <= 1'b0;
+		done_r <= 1'b0;
 		parity <= 4'd1;
 		parity <= 4'd1;
 		nbit <= 4'd0;
@@ -56,7 +64,7 @@ always @(posedge clk or posedge start or posedge reset) begin
 	else begin
 		if(start) begin
 			en <= 1'b1;
-			done <= 1'b0;
+			done_r <= 1'b0;
 			parity <= 4'd1;
 			nbit <= 4'd0;
 			data <= gap ? 14'h3FFF : { 5'b11111, din, 1'b0};
@@ -75,7 +83,7 @@ always @(posedge clk or posedge start or posedge reset) begin
 				end
 				if (nbit == 4'd13 || (gap_bit_cnt == 8'd100)) begin
 				  en <= 1'b0;
-				  done <= 1'b1;
+				  done_r <= 1'b1;
 				end
 			end
 		end

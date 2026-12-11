@@ -27,6 +27,7 @@ ENTITY Microdisc IS
 
 	PORT (
 		CLK_SYS : IN STD_LOGIC; -- 24 Mhz input clock
+		CLK_SD : IN STD_LOGIC; -- ORIC65: reloj del lado SD (QNICE), puerto A de los buffers
 
 		-- Oric Expansion Port Signals
 		DI : IN STD_LOGIC_VECTOR(7 DOWNTO 0); -- 6502 Data Bus
@@ -65,6 +66,9 @@ ENTITY Microdisc IS
 		sd_rd : OUT STD_LOGIC_VECTOR (3 DOWNTO 0);
 		sd_wr : OUT STD_LOGIC_VECTOR (3 DOWNTO 0);
 		sd_ack : IN STD_LOGIC_VECTOR (3 DOWNTO 0);
+		sd_ack_sys : IN STD_LOGIC_VECTOR (3 DOWNTO 0); -- ORIC65: sd_ack sincronizado a CLK_SYS
+		sd_blk : OUT STD_LOGIC_VECTOR (7 DOWNTO 0); -- ORIC65: sd_block de cada unidad (2 bits)
+		sd_blk_sd : IN STD_LOGIC_VECTOR (7 DOWNTO 0); -- ORIC65: el mismo, ya en el dominio de CLK_SD
 		sd_buff_addr : IN STD_LOGIC_VECTOR (8 DOWNTO 0);
 		sd_dout : IN STD_LOGIC_VECTOR (7 DOWNTO 0);
 		sd_din_fd0 : OUT STD_LOGIC_VECTOR (7 DOWNTO 0);
@@ -90,6 +94,7 @@ ARCHITECTURE Behavioral OF Microdisc IS
 		);
 		PORT (
 			clk_sys : IN STD_LOGIC;
+			clk_sd : IN STD_LOGIC;
 			ce : IN STD_LOGIC;
 
 			reset : IN STD_LOGIC;
@@ -111,11 +116,14 @@ ARCHITECTURE Behavioral OF Microdisc IS
 			img_mounted : IN STD_LOGIC;
 
 			wp : IN STD_LOGIC;
-			img_size : IN STD_LOGIC_VECTOR (19 DOWNTO 0);
+			img_size : IN STD_LOGIC_VECTOR (20 DOWNTO 0);   -- ORIC65: 2 MB
 			sd_lba : OUT STD_LOGIC_VECTOR (31 DOWNTO 0);
 			sd_rd : OUT STD_LOGIC;
 			sd_wr : OUT STD_LOGIC;
 			sd_ack : IN STD_LOGIC;
+			sd_ack_sys : IN STD_LOGIC;
+			sd_block_o : OUT STD_LOGIC_VECTOR (1 DOWNTO 0);
+			sd_block_sd : IN STD_LOGIC_VECTOR (1 DOWNTO 0);
 			sd_buff_addr : IN STD_LOGIC_VECTOR (8 DOWNTO 0);
 			sd_buff_dout : IN STD_LOGIC_VECTOR (7 DOWNTO 0);
 			sd_buff_din : OUT STD_LOGIC_VECTOR (7 DOWNTO 0);
@@ -125,10 +133,10 @@ ARCHITECTURE Behavioral OF Microdisc IS
 			size_code : IN STD_LOGIC_VECTOR (2 DOWNTO 0);
 
 			input_active : IN STD_LOGIC;
-			input_addr : IN STD_LOGIC_VECTOR (19 DOWNTO 0);
+			input_addr : IN STD_LOGIC_VECTOR (20 DOWNTO 0);
 			input_data : IN STD_LOGIC_VECTOR (7 DOWNTO 0);
 			input_wr : IN STD_LOGIC;
-			buff_addr : OUT STD_LOGIC_VECTOR (19 DOWNTO 0);
+			buff_addr : OUT STD_LOGIC_VECTOR (20 DOWNTO 0);
 			buff_read : OUT STD_LOGIC;
 			buff_din : IN STD_LOGIC_VECTOR (7 DOWNTO 0)
 
@@ -190,6 +198,7 @@ BEGIN
 	PORT MAP
 	(
 		clk_sys => clk_sys,
+		clk_sd => CLK_SD,
 		ce => fdc_CLK_en,
 
 		reset => NOT nRESET,
@@ -212,11 +221,14 @@ BEGIN
 		prepare => fdd0_busy,
 		img_mounted => img_mounted(0),
 		wp => img_wp(0),
-		img_size => img_size (19 DOWNTO 0),
+		img_size => img_size (20 DOWNTO 0),
 		sd_lba => sd_lba_fd0,
 		sd_rd => sd_rd(0),
 		sd_wr => sd_wr(0),
 		sd_ack => sd_ack(0),
+		sd_ack_sys => sd_ack_sys(0),
+		sd_block_o => sd_blk(1 DOWNTO 0),
+		sd_block_sd => sd_blk_sd(1 DOWNTO 0),
 		sd_buff_addr => sd_buff_addr,
 		sd_buff_dout => sd_dout,
 		sd_buff_din => sd_din_fd0,
@@ -239,6 +251,7 @@ BEGIN
 	PORT MAP
 	(
 		clk_sys => clk_sys,
+		clk_sd => CLK_SD,
 		ce => fdc_CLK_en,
 
 		reset => NOT nRESET,
@@ -261,11 +274,14 @@ BEGIN
 		prepare => fdd1_busy,
 		img_mounted => img_mounted(1),
 		wp => img_wp(1),
-		img_size => img_size (19 DOWNTO 0),
+		img_size => img_size (20 DOWNTO 0),
 		sd_lba => sd_lba_fd1,
 		sd_rd => sd_rd(1),
 		sd_wr => sd_wr(1),
 		sd_ack => sd_ack(1),
+		sd_ack_sys => sd_ack_sys(1),
+		sd_block_o => sd_blk(3 DOWNTO 2),
+		sd_block_sd => sd_blk_sd(3 DOWNTO 2),
 		sd_buff_addr => sd_buff_addr,
 		sd_buff_dout => sd_dout,
 		sd_buff_din => sd_din_fd1,
@@ -288,6 +304,7 @@ BEGIN
 	PORT MAP
 	(
 		clk_sys => clk_sys,
+		clk_sd => CLK_SD,
 		ce => fdc_CLK_en,
 
 		reset => NOT nRESET,
@@ -310,11 +327,14 @@ BEGIN
 		prepare => fdd2_busy,
 		img_mounted => img_mounted(2),
 		wp => img_wp(2),
-		img_size => img_size (19 DOWNTO 0),
+		img_size => img_size (20 DOWNTO 0),
 		sd_lba => sd_lba_fd2,
 		sd_rd => sd_rd(2),
 		sd_wr => sd_wr(2),
 		sd_ack => sd_ack(2),
+		sd_ack_sys => sd_ack_sys(2),
+		sd_block_o => sd_blk(5 DOWNTO 4),
+		sd_block_sd => sd_blk_sd(5 DOWNTO 4),
 		sd_buff_addr => sd_buff_addr,
 		sd_buff_dout => sd_dout,
 		sd_buff_din => sd_din_fd2,
@@ -337,6 +357,7 @@ BEGIN
 	PORT MAP
 	(
 		clk_sys => clk_sys,
+		clk_sd => CLK_SD,
 		ce => fdc_CLK_en,
 
 		reset => NOT nRESET,
@@ -359,11 +380,14 @@ BEGIN
 		prepare => fdd3_busy,
 		img_mounted => img_mounted(3),
 		wp => img_wp(3),
-		img_size => img_size (19 DOWNTO 0),
+		img_size => img_size (20 DOWNTO 0),
 		sd_lba => sd_lba_fd3,
 		sd_rd => sd_rd(3),
 		sd_wr => sd_wr(3),
 		sd_ack => sd_ack(3),
+		sd_ack_sys => sd_ack_sys(3),
+		sd_block_o => sd_blk(7 DOWNTO 6),
+		sd_block_sd => sd_blk_sd(7 DOWNTO 6),
 		sd_buff_addr => sd_buff_addr,
 		sd_buff_dout => sd_dout,
 		sd_buff_din => sd_din_fd3,

@@ -9,8 +9,8 @@ module joystick
 	input          via_strobe,
 	input  [7:0]   via_pa_in,
 
-	output [7:0]	joy_mask,
-	output [7:0]	joy_value
+	output reg [7:0] joy_mask,  // ORIC65: reg (Vivado)
+	output reg [7:0] joy_value  // ORIC65: reg (Vivado)
 );
 
 reg [7:0] mask;
@@ -41,7 +41,7 @@ always @(posedge clk_sys) begin
 		// IJK
 		2:
 			if (via_strobe == 0) begin	// Respond only when the printer stobe is active (low)
-				joy_mask[5] = 1'b1;     // Signal that the IJK interface is present
+				mask[5] = 1'b1;     // Signal that the IJK interface is present (ORIC65: era joy_mask[5])
 				
 				if (via_pa_in[6] == 1) begin				// Joystick 0 selected
 					mask[0] = joystick_0[0];            // Right

@@ -25,6 +25,7 @@
 module wd1793 #(parameter RWMODE=0, EDSK=1)
 (
 	input        clk_sys,     // sys clock
+	input        clk_sd,      // ORIC65: reloj del lado SD (QNICE): puerto A de sbuf
 	input        ce,          // ce at CPU clock rate
 	input        reset,	     // async reset
 	input        io_en,
@@ -46,12 +47,15 @@ module wd1793 #(parameter RWMODE=0, EDSK=1)
 
 	// SD access (RWMODE == 1)
 	input        img_mounted, // signaling that new image has been mounted
-	input [19:0] img_size,    // size of image in bytes. 1MB MAX!
+	input [20:0] img_size,    // size of image in bytes. ORIC65: 2MB MAX (antes 1MB)
 	output       prepare,
 	output[31:0] sd_lba,
 	output reg   sd_rd,
 	output reg   sd_wr,
-	input        sd_ack,
+	input        sd_ack,      // ORIC65: dominio clk_sd (habilita la escritura en sbuf)
+	input        sd_ack_sys,  // ORIC65: el mismo sd_ack ya sincronizado a clk_sys (para la FSM)
+	output [1:0] sd_block_o,  // ORIC65: sd_block hacia el lado SD (se sincroniza fuera)
+	input  [1:0] sd_block_sd, // ORIC65: sd_block ya sincronizado a clk_sd
 	input  [8:0] sd_buff_addr,
 	input  [7:0] sd_buff_dout,
 	output [7:0] sd_buff_din,
@@ -59,10 +63,10 @@ module wd1793 #(parameter RWMODE=0, EDSK=1)
 
 	// RAM access (RWMODE == 0)
 	input        input_active,
-	input [19:0] input_addr,
+	input [20:0] input_addr,
 	input  [7:0] input_data,
 	input        input_wr,
-	output[19:0] buff_addr,	  // buffer RAM address
+	output[20:0] buff_addr,	  // buffer RAM address
 	output       buff_read,	  // buffer RAM read enable
 	input  [7:0] buff_din     // buffer RAM data input
 );
@@ -74,41 +78,68 @@ module wd1793 #(parameter RWMODE=0, EDSK=1)
 // 3:  5 x 1024 = 5.0KB
 // 4: 10 x 512  = 5.0KB
 
-assign dout      = q;
-assign drq       = s_drq;
-assign busy      = s_busy;
-assign intrq     = s_intrq;
-assign sd_lba    = scan_active ? scan_addr[19:9] : buff_a[19:9] + sd_block;
-assign prepare   = EDSK ? scan_active : img_mounted;
-assign buff_addr = {buff_a[19:9], 9'd0} + byte_addr;
-assign buff_read = ((addr == A_DATA) && buff_rd);
+// ORIC65: las asignaciones de salida se han movido mas abajo (tras sus declaraciones)
+
+// Register addresses
+localparam A_COMMAND         = 0;
+localparam A_STATUS          = 0;
+localparam A_TRACK           = 1;
+localparam A_SECTOR          = 2;
+localparam A_DATA            = 3;
 
 reg   [7:0] sectors_per_track, edsk_spt = 0;
-wire [10:0] sector_size = 11'd128 << wd_size_code;
 reg  [10:0] byte_addr;
-reg  [19:0] buff_a;
+reg  [20:0] buff_a;
 reg   [1:0] wd_size_code;
+wire [10:0] sector_size = 11'd128 << wd_size_code;
 
 wire  [7:0] buff_dout;
 reg   [1:0] sd_block = 0;
 reg         format;
+
+// ORIC65: declaraciones adelantadas. El original las usa antes de declararlas (o dentro de
+// bloques generate), cosa que Quartus acepta y Vivado/Verilator no.
+reg         buff_wr;
+reg   [7:0] spt_addr;
+reg         scan_active = 0;
+reg  [20:0] scan_addr;
+reg         scan_wr;
+reg  [1:0] edsk_sizecode = 0;      // sector size: 0=128K, 1=256K, 2=512K, 3=1024K
+reg        edsk_side = 0;          // Side number (0 or 1)
+reg  [6:0] edsk_track = 0;         // Track number
+reg  [7:0] edsk_sector = 0;        // Sector number 0..15
+reg [20:0] edsk_offset = 0;
+reg  [7:0] edsk_trackf = 0, edsk_sidef = 0;
+reg [11:0] edsk_addr, edsk_start;  // ORIC65: 12 bits (tabla de 3072 sectores, MFM_DISK de 2 caras)
+reg [11:0] edsk_size = 0;
+wire[11:0] edsk_next = ((edsk_addr + 1'd1) >= edsk_size) ? 12'd0 : edsk_addr + 1'd1;
+reg  [7:0] spt_size = 0;
+reg   [7:0] wdreg_sector;
+reg   [7:0] disk_track;		 // "real" heads position
+reg         buff_rd;
+assign sd_block_o = sd_block;
+wire        rde = rd & io_en;
+wire        wre = wr & io_en;
 generate
 	if(RWMODE) begin
 		wd1793_dpram sbuf
 		(
-			.clock(clk_sys),
+			.clock_a(clk_sd),
+			.clock_b(clk_sys),
 
-			.address_a({sd_block, sd_buff_addr}),
+			.address_a({sd_block_sd, sd_buff_addr}),
 			.data_a(sd_buff_dout),
 			.wren_a(sd_buff_wr & sd_ack),
 			.q_a(sd_buff_din),
 
-         .address_b(scan_active ? img_size[19] ? scan_addr[9:0] : scan_addr[8:0] : byte_addr),
+         // ORIC65: durante el recorrido sd_block = 0 y el bloque siempre esta en la mitad 0 de sbuf.
+         // El original usaba scan_addr[9:0] con imagenes >= 512 KB y leia los bloques impares de
+         // la otra mitad (datos viejos).
+         .address_b(scan_active ? {2'b00, scan_addr[8:0]} : byte_addr),
 	  	   .data_b(format ? 8'd0 : din),
 			.wren_b(wre & buff_wr & (addr == A_DATA) & ~scan_active),
 			.q_b(buff_dout)
 		);
-		reg buff_wr;
 	end else begin
 		assign buff_dout   = 0;
 		assign sd_buff_din = 0;
@@ -116,9 +147,9 @@ generate
 endgenerate
 
 reg         var_size  = 0;
-reg  [19:0] disk_size;
+reg  [20:0] disk_size;
 reg         layout_r;
-wire [19:0] hs  = (layout_r & side) ? disk_size >> 1 : 20'd0;
+wire [20:0] hs  = (layout_r & side) ? disk_size >> 1 : 21'd0;
 wire  [7:0] dts = {disk_track[6:0], side} >> layout_r;
 always @(posedge clk_sys) begin
 	case({var_size,size_code})
@@ -149,21 +180,13 @@ end
 
 reg   [1:0] blk_size;
 always @* begin
-	case(wd_size_code)
-		0: blk_size = 0;
-		1: blk_size = 0;
-		2: blk_size = buff_a[8:0] ? 2'd1 : 2'd0;
-		3: blk_size = buff_a[8:0] ? 2'd2 : 2'd1;
-	endcase
+	// ORIC65: bloques extra que ocupa el sector segun donde empieza (en MFM_DISK los datos no
+	// estan alineados: un sector de 256 puede cruzar un limite de 512). Igual que antes para EDSK.
+	blk_size = 2'(({3'b000, buff_a[8:0]} + {1'b0, sector_size} - 12'd1) >> 9);
 end
 
 
-// Register addresses
-localparam A_COMMAND         = 0;
-localparam A_STATUS          = 0;
-localparam A_TRACK           = 1;
-localparam A_SECTOR          = 2;
-localparam A_DATA            = 3;
+// ORIC65: localparam A_* movidos arriba
 
 // States
 typedef enum 
@@ -195,6 +218,7 @@ typedef enum
 	STATE_WAIT_2,
 	STATE_ENDCOMMAND
 } io_state_t;
+io_state_t  state = STATE_IDLE;   // ORIC65: declarado antes de usarse
 
 
 // common status bits
@@ -216,7 +240,6 @@ wire			s_busy = s_drq_busy[0];
 reg         s_intrq;
 
 reg   [7:0] wdreg_track;
-reg   [7:0] wdreg_sector;
 reg   [7:0] wdreg_data;
 wire  [7:0] wdreg_status = cmd_mode == 0 ?
 	{~ready, s_readonly & s_wpe, s_headloaded, s_seekerr | ~ready, s_crcerr, !disk_track, s_index, s_busy}:
@@ -233,21 +256,28 @@ always @* begin
 	endcase
 end
 
-reg         buff_rd;
 reg         step_direction; // last step direction
 
-reg   [7:0] disk_track;		 // "real" heads position
 reg  [10:0]	data_length;	 // this many bytes to transfer during read/write ops
-io_state_t  state = STATE_IDLE;
 
 // Reusable expressions
 wire  [7:0] next_track  = (din[6] ? din[5] : step_direction) ? disk_track - 1'd1 : disk_track + 1'd1;
 wire [10:0]	next_length = data_length - 1'b1;
 
+// ORIC65: movido desde arriba
+assign dout      = q;
+assign drq       = s_drq;
+assign busy      = s_busy;
+assign intrq     = s_intrq;
+assign sd_lba    = scan_active ? scan_addr[20:9] : buff_a[20:9] + sd_block;
+assign prepare   = EDSK ? scan_active : img_mounted;
+assign buff_addr = {buff_a[20:9], 9'd0} + byte_addr;
+assign buff_read = ((addr == A_DATA) && buff_rd);
+
 // Watchdog
 reg         watchdog_set;
-wire        watchdog_bark = (wd_timer == 0);
 reg  [15:0] wd_timer;
+wire        watchdog_bark = (wd_timer == 0);
 always @(posedge clk_sys) begin
 	if(ce) begin
 		if(watchdog_set) wd_timer <= 4096;
@@ -266,8 +296,6 @@ always @(posedge clk_sys) begin
 	end
 end
 
-wire        rde = rd & io_en;
-wire        wre = wr & io_en;
 always @(posedge clk_sys) begin
 	reg old_wr, old_rd;
 
@@ -298,7 +326,7 @@ always @(posedge clk_sys) begin
 				scan_wr    <= 0;
 				sd_block   <= 0;
 			end
-			disk_size <= img_size[19:0];
+			disk_size <= img_size[20:0];
 			layout_r  <= layout;
 		end
 	end else begin
@@ -336,7 +364,7 @@ always @(posedge clk_sys) begin
 		ra_sector <= 1;
 	end else if(ce) begin
 
-		ack <= {ack[4:0], sd_ack};
+		ack <= {ack[4:0], sd_ack_sys};
 		if(ack[5:4] == 'b01) {sd_rd,sd_wr} <= 0;
 		if(ack[5:4] == 'b10) sd_busy <= 0;
 
@@ -748,31 +776,13 @@ always @(posedge clk_sys) begin
 	end
 end
 
-reg        scan_active = 0;
-reg [19:0] scan_addr;
-reg        scan_wr;
-
-reg  [1:0] edsk_sizecode = 0;      // sector size: 0=128K, 1=256K, 2=512K, 3=1024K
-reg        edsk_side = 0;          // Side number (0 or 1)
-reg  [6:0] edsk_track = 0;         // Track number
-reg  [7:0] edsk_sector = 0;        // Sector number 0..15
-reg [19:0] edsk_offset = 0;
-reg  [7:0] edsk_trackf = 0, edsk_sidef = 0;
-
-reg [10:0] edsk_addr, edsk_start;
-
-reg [10:0] edsk_size = 0;
-wire[10:0] edsk_next = ((edsk_addr + 1'd1) >= edsk_size) ? 11'd0 : edsk_addr + 1'd1;
-
-reg  [7:0] spt_size = 0;
 
 generate
 	if(EDSK) begin
 		wire [7:0] scan_data = RWMODE ? buff_dout : input_data;
-		reg [53:0] edsk[1992];
+		reg [54:0] edsk[3072];   // ORIC65: 3072 x 55 bits (offset de 21 bits, MFM_DISK 2 caras x 80 pistas)
 		reg  [7:0] spt[166];
 
-		reg  [7:0] spt_addr;
 		always @(posedge clk_sys) begin
 			{edsk_track,edsk_side,edsk_trackf,edsk_sidef,edsk_sector,edsk_sizecode,edsk_offset} <= edsk[edsk_addr];
 			edsk_spt <= spt[spt_addr];
@@ -785,6 +795,12 @@ generate
 
 		wire[127:0] edsk_sig = "EXTENDED CPC DSK";
 		wire[127:0] sig_pos  = edsk_sig >> (8'd120-(scan_addr[7:0]<<3));
+		// ORIC65: imagenes MFM_DISK de Oricutron (cabecera de 256 bytes: firma, caras, pistas,
+		// geometria; luego pistas en bruto de 6400 bytes). Se buscan los campos ID
+		// (A1 A1 A1 FE C H R N) y la marca de datos (A1 A1 A1 FB/F8) que los sigue, y cada
+		// sector entra en la misma tabla que los de EDSK, con su desplazamiento en la imagen.
+		wire [63:0] mfm_sig  = "MFM_DISK";
+		wire [63:0] msig_pos = mfm_sig >> (8'd56-(scan_addr[7:0]<<3));
 
 		always @(posedge clk_sys) begin
 			reg old_active, old_wr;
@@ -798,9 +814,20 @@ generate
 			reg  [7:0] crc2;
 			reg  [7:0] sectors;
 			reg [15:0] track_size, track_pos;
-			reg [19:0] offset, offset1;
+			reg [20:0] offset, offset1;
+			// ORIC65: MFM_DISK
+			reg        edsk_bad, mfm_bad, mfm;
+			reg  [7:0] m_sides, m_tracks, m_geom;
+			reg [12:0] m_pos;              // posicion dentro de la pista en bruto (0..6399)
+			reg  [6:0] m_track;            // pista fisica (por posicion en la imagen)
+			reg        m_side;
+			reg [23:0] m_hist;             // tres bytes anteriores
+			reg  [2:0] m_idcnt;            // bytes del campo ID que faltan
+			reg        m_idok;             // hay un ID pendiente de su marca de datos
+			reg  [7:0] m_c, m_h, m_r, m_n;
+			reg  [7:0] m_spt;
 			reg  [7:0] size_lo;
-			reg [10:0] secpos;
+			reg [11:0] secpos;   // ORIC65: 12 bits (tabla de 3072)
 			reg  [7:0] trackf, sidef;
 
 			old_active <= scan_active;
@@ -809,11 +836,85 @@ generate
 				spt_size  <=0;
 				track_pos <=0;
 				var_size  <=1;
+				edsk_bad  <=0;
+				mfm_bad   <=0;
+				mfm       <=0;
 			end
 
 			old_wr <= scan_wr;
 			if(scan_wr & ~old_wr & scan_active) begin
-				if((scan_addr[19:0] < 16) & (sig_pos[7:0] != scan_data)) var_size <= 0;
+				// ORIC65: firma EDSK (16 bytes) o MFM_DISK (8 bytes); se decide en el byte 16
+				if((scan_addr < 16) & (sig_pos[7:0] != scan_data)) edsk_bad <= 1;
+				if((scan_addr <  8) & (msig_pos[7:0] != scan_data)) mfm_bad <= 1;
+				if(scan_addr ==  8) m_sides  <= scan_data;
+				if(scan_addr == 12) m_tracks <= scan_data;
+				if(scan_addr == 16) m_geom   <= scan_data;
+				if(scan_addr == 16) begin
+					var_size <= ~(edsk_bad & mfm_bad);
+					mfm      <= edsk_bad & ~mfm_bad;
+				end
+				if(mfm) begin
+					// --- MFM_DISK ---
+					if((scan_addr  > 52) & (scan_addr < 218)) spt[scan_addr - 52] <= 0;
+					case(scan_addr)
+						20: begin
+								spt_size <= {m_tracks[6:0], 1'b0};   // cara 1 en la segunda mitad de spt
+								m_pos    <= 0;
+								m_track  <= 0;
+								m_side   <= 0;
+								m_hist   <= 0;
+								m_idcnt  <= 0;
+								m_idok   <= 0;
+								m_spt    <= 0;
+							end
+						default:;
+					endcase
+					if(scan_addr >= 256) begin
+						m_hist <= {m_hist[15:0], scan_data};
+						if(m_idcnt) begin
+							case(m_idcnt)
+								4: m_c <= scan_data;
+								3: m_h <= scan_data;
+								2: m_r <= scan_data;
+								1: begin m_n <= scan_data; m_idok <= 1; end
+								default:;
+							endcase
+							m_idcnt <= m_idcnt - 1'd1;
+						end else
+						if(m_hist == 24'hA1A1A1) begin
+							if(scan_data == 8'hFE) begin
+								m_idcnt <= 4;
+								m_idok  <= 0;
+							end else
+							if(((scan_data == 8'hFB) | (scan_data == 8'hF8)) & m_idok) begin
+								m_idok <= 0;
+								if(edsk_size < 12'd3072) begin
+									edsk[edsk_size] <= {m_track, m_side, m_c, m_h, m_r, m_n[1:0], scan_addr + 21'd1};
+									edsk_size <= edsk_size + 1'd1;
+								end
+								spt[(m_side ? {m_tracks[6:0], 1'b0} >> 1 : 8'd0) + m_track] <= m_spt + 1'd1;
+								m_spt <= m_spt + 1'd1;
+							end
+						end
+						if(m_pos == 13'd6399) begin                    // fin de la pista en bruto
+							m_pos   <= 0;
+							m_spt   <= 0;
+							m_idok  <= 0;
+							m_idcnt <= 0;
+							if(m_geom == 2) begin                       // caras intercaladas
+								m_side <= ~m_side;
+								if(m_side) m_track <= m_track + 1'd1;
+							end else begin                              // geometria 1: cara 0 entera y luego la 1
+								if(m_track == m_tracks[6:0] - 1'd1) begin
+									m_track <= 0;
+									m_side  <= 1;
+								end else
+									m_track <= m_track + 1'd1;
+							end
+						end else
+							m_pos <= m_pos + 1'd1;
+					end
+				end else
 				if(var_size) begin
 					if( scan_addr == 48) spt_size <= scan_data; else
 					if((scan_addr == 49) & (scan_data == 2)) spt_size <= spt_size << 1; else
@@ -847,7 +948,7 @@ generate
 										3: sizecode<= scan_data[1:0];
 										6: size_lo <= scan_data;
 										7: begin
-												if({scan_data, size_lo}) begin
+												if({scan_data, size_lo} && (secpos < 12'd3072)) begin   // ORIC65: sin salirse de la tabla
 													edsk[secpos] <= {track,side,trackf,sidef,sector,sizecode,offset1};
 													edsk_size <= edsk_size + 1'd1;
 													offset <= offset + {scan_data, size_lo};
@@ -874,7 +975,8 @@ endmodule
 
 module wd1793_dpram #(parameter DATAWIDTH=8, ADDRWIDTH=11)
 (
-	input	                     clock,
+	input	                     clock_a,   // ORIC65: dos relojes (A = lado SD/QNICE, B = clk_sys)
+	input	                     clock_b,
 
 	input	     [ADDRWIDTH-1:0] address_a,
 	input	     [DATAWIDTH-1:0] data_a,
@@ -889,7 +991,7 @@ module wd1793_dpram #(parameter DATAWIDTH=8, ADDRWIDTH=11)
 
 logic [DATAWIDTH-1:0] ram[0:(1<<ADDRWIDTH)-1];
 
-always_ff@(posedge clock) begin
+always_ff@(posedge clock_a) begin
 	if(wren_a) begin
 		ram[address_a] <= data_a;
 		q_a <= data_a;
@@ -898,7 +1000,7 @@ always_ff@(posedge clock) begin
 	end
 end
 
-always_ff@(posedge clock) begin
+always_ff@(posedge clock_b) begin
 	if(wren_b) begin
 		ram[address_b] <= data_b;
 		q_b <= data_b;

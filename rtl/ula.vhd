@@ -443,19 +443,24 @@ begin
 		end if;
 	end process;
 
-	u_ld_reg: process(CLK_24, lRELOAD_SEL, RESET_INT)
+	-- ORIC65: lRELOAD_SEL era un reset ASINCRONO (salida combinacional de una
+	-- comparacion del contador horizontal). En Vivado eso es un posible glitch
+	-- sobre el clear de tres registros. Pasa a sincrono: el efecto llega un ciclo
+	-- de CLK_24 mas tarde, dentro del borrado horizontal (lCTR_H >= 49), donde no
+	-- se pinta nada. Validado con GHDL contra el original (ver sim/).
+	u_ld_reg: process(CLK_24, RESET_INT)
 	begin
 	  if (RESET_INT = '1') then
 		  lREG_INK   <= (others=>'1');
 		  lREG_STYLE <= (others=>'0');
 		  lREG_PAPER <= (others=>'0');
 		  lREG_MODE  <= (others=>'0');
-	  elsif (lRELOAD_SEL = '1') then
-		  lREG_INK   <= (others=>'1');
-		  lREG_STYLE <= (others=>'0');
-		  lREG_PAPER <= (others=>'0');
 	  elsif rising_edge(CLK_24) then
-			if (SNAP_MODE_WE = '1') then
+			if (lRELOAD_SEL = '1') then
+				lREG_INK   <= (others=>'1');
+				lREG_STYLE <= (others=>'0');
+				lREG_PAPER <= (others=>'0');
+			elsif (SNAP_MODE_WE = '1') then
 				lREG_MODE <= SNAP_MODE;
 			elsif (RELD_REG = '1' and isAttrib = '1' and BLANKINGn = '1') then
 				case lREGHOLD(6 downto 3) is

@@ -42,6 +42,9 @@ LIBRARY ieee;
 USE ieee.std_logic_1164.ALL;
 USE ieee.numeric_std.all;
 ENTITY oricatmos IS
+	GENERIC (
+		G_MICRODISC : BOOLEAN := TRUE -- ORIC65: FALSE = sin Microdisc (Hito 1)
+	);
 	PORT (
 		CLK_IN : IN STD_LOGIC;
 		RESET : IN STD_LOGIC;
@@ -99,6 +102,11 @@ ENTITY oricatmos IS
 		sd_rd : OUT STD_LOGIC_VECTOR (3 DOWNTO 0);
 		sd_wr : OUT STD_LOGIC_VECTOR (3 DOWNTO 0);
 		sd_ack : IN STD_LOGIC_VECTOR (3 DOWNTO 0);
+		-- ORIC65 (Hito 5): el lado SD va en el reloj de QNICE (CLK_SD). Ver doc/m2m/exceptions.md (repo Oric65).
+		CLK_SD : IN STD_LOGIC := '0';
+		sd_ack_sys : IN STD_LOGIC_VECTOR (3 DOWNTO 0) := (OTHERS => '0');
+		sd_blk : OUT STD_LOGIC_VECTOR (7 DOWNTO 0);
+		sd_blk_sd : IN STD_LOGIC_VECTOR (7 DOWNTO 0) := (OTHERS => '0');
 		sd_buff_addr : IN STD_LOGIC_VECTOR (8 DOWNTO 0);
 		sd_dout : IN STD_LOGIC_VECTOR (7 DOWNTO 0);
 		sd_din_fd0 : OUT STD_LOGIC_VECTOR (7 DOWNTO 0);
@@ -166,7 +174,11 @@ ENTITY oricatmos IS
 		-- notifies the streamer before the ROM starts raw byte reads.
 		tape_byte_enable : IN  STD_LOGIC := '0';
 		tap_sync_request : OUT STD_LOGIC;
-		tap_byte_consume : OUT STD_LOGIC
+		tap_byte_consume : OUT STD_LOGIC;
+		-- ORIC65: datos de las ROMs, que ahora viven fuera (main.vhd). Direccion: bios_addr.
+		rom_atmos_din : IN STD_LOGIC_VECTOR(7 DOWNTO 0);
+		rom_oric1_din : IN STD_LOGIC_VECTOR(7 DOWNTO 0);
+		rom_md_din    : IN STD_LOGIC_VECTOR(7 DOWNTO 0)
 	);
 END;
 
@@ -369,7 +381,7 @@ END COMPONENT;
 BEGIN
 
 	RESETn <= (NOT RESET AND KEYB_RESETn);
-	pravetz_mode <= '1' WHEN rom = "10" ELSE '0';
+	pravetz_mode <= '0'; -- ORIC65: Pravetz 8D fuera del port
 	pravetz_extension_window <= '1' WHEN pravetz_mode = '1'
 	                                  AND cpu_ad(15 DOWNTO 8) = X"03"
 	                                  AND unsigned(cpu_ad(7 DOWNTO 0)) >= TO_UNSIGNED(16#10#, 8)
@@ -458,41 +470,15 @@ BEGIN
 
 	bios_addr <= cpu_ad(13 DOWNTO 0);
 	
-	inst_rom0 : ENTITY work.BASIC11A -- Oric Atmos ROM
-		PORT MAP(
-			clk => CLK_IN,
-			addr => cpu_ad(13 DOWNTO 0),
-			data => ROM_ATMOS_DO
-		);
-
-	inst_rom1 : ENTITY work.BASIC10 -- Oric 1 ROM
-		PORT MAP(
-			clk => CLK_IN,
-			addr => cpu_ad(13 DOWNTO 0),
-			data => ROM_1_DO
-		);
-
-	inst_rom_pravetz : ENTITY work.PRAVETZ8D -- Pravetz 8D ROM
-		PORT MAP(
-			clk => CLK_IN,
-			addr => cpu_ad(13 DOWNTO 0),
-			data => ROM_PRAVETZ_DO
-		);
-
-	inst_rom_pravetz_fdc : ENTITY work.PRAVETZ8D_FDC -- Pravetz 8D FDC bank ROM
-		PORT MAP(
-			clk => CLK_IN,
-			bank => pravetz_bank,
-			addr => cpu_ad(7 DOWNTO 0),
-			data => ROM_PRAVETZ_BANK_DO
-		);
-
-	inst_rom2 : ENTITY work.ORICDOS06 -- Microdisc ROM
-		PORT MAP(
-			clk => CLK_IN,
-			addr => cpu_ad(12 DOWNTO 0),
-			data => ROM_MD_DO
-		);
+	-- ORIC65: las ROMs ya no son constantes VHDL dentro del bitstream. Viven en
+	-- dualport_2clk_ram de main.vhd y QNICE las carga desde la SD (ORIC65/ROM/).
+	-- La direccion sale por bios_addr (= cpu_ad(13 downto 0)); la latencia es la
+	-- misma (un flanco de CLK_IN), asi que el mux cpu_di de abajo no cambia.
+	ROM_ATMOS_DO        <= rom_atmos_din;
+	ROM_1_DO            <= rom_oric1_din;
+	ROM_MD_DO           <= rom_md_din;
+	ROM_PRAVETZ_DO      <= (OTHERS => '1');
+	ROM_PRAVETZ_BANK_DO <= (OTHERS => '1');
 	inst_ula : ENTITY work.ULA
 		PORT MAP(
 			CLK => CLK_IN,
@@ -644,35 +630,24 @@ BEGIN
 	KEYB_NMIn <= NOT swnmi;
 	KEYB_RESETn <= NOT swrst;
 
-	inst_pravetz_fdc : ENTITY work.PRAVETZ8D_FDC_CTRL
-	PORT MAP(
-		clk_sys => CLK_IN,
-		reset => NOT RESETn,
-		phi2 => ula_PHI2,
-		A => cpu_ad(15 DOWNTO 0),
-		DI => cpu_do,
-		DO => pravetz_fdc_DO,
-		fdc_select => pravetz_fdc_select,
-		img_mounted => img_mounted,
-		img_wp => img_wp,
-		img_size => img_size,
-		sd_lba_fd0 => pravetz_sd_lba_fd0,
-		sd_lba_fd1 => pravetz_sd_lba_fd1,
-		sd_rd => pravetz_sd_rd,
-		sd_wr => pravetz_sd_wr,
-		sd_ack => sd_ack(1 DOWNTO 0),
-		sd_buff_addr => sd_buff_addr,
-		sd_dout => sd_dout,
-		sd_din_fd0 => pravetz_sd_din_fd0,
-		sd_din_fd1 => pravetz_sd_din_fd1,
-		sd_dout_strobe => sd_dout_strobe,
-		fdd_busy => pravetz_fdd_busy,
-		fd_led => pravetz_fd_led
-	);
+	-- ORIC65: Pravetz 8D fuera del port (decision 2026-12-09). Controladora atada a reposo.
+	pravetz_fdc_DO     <= (OTHERS => '1');
+	pravetz_fdc_select <= '0';
+	pravetz_sd_lba_fd0 <= (OTHERS => '0');
+	pravetz_sd_lba_fd1 <= (OTHERS => '0');
+	pravetz_sd_rd      <= (OTHERS => '0');
+	pravetz_sd_wr      <= (OTHERS => '0');
+	pravetz_sd_din_fd0 <= (OTHERS => '0');
+	pravetz_sd_din_fd1 <= (OTHERS => '0');
+	pravetz_fdd_busy   <= '0';
+	pravetz_fd_led     <= '0';
 
-	inst_microdisc : work.Microdisc
+	-- ORIC65: Microdisc opcional (generic G_MICRODISC). Ver doc/m2m/exceptions.md.
+	gen_md : IF G_MICRODISC GENERATE
+	inst_microdisc : ENTITY work.Microdisc
 	PORT MAP(
 		CLK_SYS => CLK_IN,
+		CLK_SD => CLK_SD,
 		-- Oric Expansion Port Signals
 		DI => cpu_do, -- 6502 Data Bus
 		DO => md_D_OUT, -- 6502 Data Bus
@@ -707,6 +682,9 @@ BEGIN
 		sd_rd => md_sd_rd,
 		sd_wr => md_sd_wr,
 		sd_ack => sd_ack,
+		sd_ack_sys => sd_ack_sys,
+		sd_blk => sd_blk,
+		sd_blk_sd => sd_blk_sd,
 		sd_buff_addr => sd_buff_addr,
 		sd_dout => sd_dout,
 		sd_din_fd0 => md_sd_din_fd0,
@@ -722,6 +700,31 @@ BEGIN
 		fd_led => md_fd_led
 
 	);
+	END GENERATE gen_md;
+
+	gen_no_md : IF NOT G_MICRODISC GENERATE
+		md_D_OUT      <= (OTHERS => '1');
+		md_irq        <= '1';
+		md_ROMDISn    <= '1';
+		md_MAPn       <= '1';
+		md_IOCONTROLn <= '1';
+		md_ECE        <= '1';
+		md_nOE        <= '1';
+		md_RESETn     <= RESETn AND pll_locked; -- igual que nHOSTRST del Microdisc
+		md_sd_lba_fd0 <= (OTHERS => '0');
+		md_sd_lba_fd1 <= (OTHERS => '0');
+		md_sd_lba_fd2 <= (OTHERS => '0');
+		md_sd_lba_fd3 <= (OTHERS => '0');
+		md_sd_rd      <= (OTHERS => '0');
+		md_sd_wr      <= (OTHERS => '0');
+		md_sd_din_fd0 <= (OTHERS => '0');
+		md_sd_din_fd1 <= (OTHERS => '0');
+		md_sd_din_fd2 <= (OTHERS => '0');
+		md_sd_din_fd3 <= (OTHERS => '0');
+		md_fdd_busy   <= '0';
+		md_fd_led     <= '0';
+		sd_blk        <= (OTHERS => '0');
+	END GENERATE gen_no_md;
 
 
 	via_pa_in <= (((via_pa_joy_value AND via_pa_joy_mask) OR (via_pa_out_oe AND NOT via_pa_joy_mask) OR (via_pa_out AND NOT via_pa_out_oe AND NOT via_pa_joy_mask))) WHEN (via_cb2_out='0' AND psg_bdir='0') ELSE
